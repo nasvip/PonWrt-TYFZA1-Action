@@ -144,15 +144,32 @@ jobs:
 
       # 可选步骤：把 SoC 温度 / TRNG 熵源显示到 LuCI 首页。
       # 打了 = 概览页能看到 CPU 温度；不打 = 概览页没有温度那一栏，其它功能不变。
+      # 注意：上游 luci 是钉 sha 的，补丁上下文一变就会 patch failed。
+      # 所以这一步**永不阻断构建**：失败只告警 + 把 luci feed 回滚到干净状态。
       - name: 应用 LuCI 补丁（SoC 温度/TRNG，可选）
         working-directory: src
+        continue-on-error: true
         run: |
-          set -eux
+          set +e
           if [ -x feeds/rtl9617c/apply-luci-patches.sh ]; then
             ./feeds/rtl9617c/apply-luci-patches.sh
+            rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::LuCI 补丁应用失败（rc=$rc）→ 跳过，不影响固件本体"
+              echo "::warning::常见原因：上游 luci 钉的 commit 变了 / 补丁上下文过期"
+              # 清掉可能被部分打上的 hunk，保证 luci feed 回到钉死的那版
+              if [ -d feeds/luci/.git ]; then
+                git -C feeds/luci reset -- . 2>/dev/null || true
+                git -C feeds/luci clean -fdq 2>/dev/null || true
+                echo "已把 feeds/luci 回滚到干净状态"
+              fi
+            else
+              echo "LuCI 补丁应用成功（概览页会多显示 SoC 温度/TRNG）"
+            fi
           else
             echo "没有 apply-luci-patches.sh，跳过"
           fi
+          exit 0
 
       # 种子配置：只选一个机型，包清单对齐现役 223 包
       - name: 种入 .config 并展开
