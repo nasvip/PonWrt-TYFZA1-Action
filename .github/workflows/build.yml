@@ -34,7 +34,7 @@ env:
 jobs:
   # ---------- 第一步：只做变更检测，几秒钟 ----------
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       build: ${{ steps.detect.outputs.build }}
       upstream_sha: ${{ steps.detect.outputs.upstream_sha }}
@@ -77,7 +77,7 @@ jobs:
   build:
     needs: check
     if: needs.check.outputs.build == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # 官方单 job 硬上限 6 小时（360 分钟）。留 25 分钟余量给收尾/上传
     timeout-minutes: 335
 
@@ -256,6 +256,28 @@ jobs:
             grep -q -- "- $k " "$MAN" || grep -q "^$k " "$MAN" || { echo "缺包: $k"; exit 1; }
           done
 
+          # 3.2) PE 裸机固件：只记录、只告警，绝不判定成败
+          #      PE 固件对编译器小版本极敏感（clang 18 vs 21 就能差几百字节），
+          #      环境差异不该让构建失败；这里只留基线，变化时打 warning。
+          PE=$(ls build_dir/target-*/root-*/lib/firmware/*/pe-radio.bin 2>/dev/null | head -1 || true)
+          : > /tmp/pe-sz.txt
+          if [ -n "$PE" ]; then
+            PE_SZ=$(stat -c%s "$PE")
+            PE_SHA=$(sha256sum "$PE" | awk '{print $1}')
+            echo "pe-radio.bin = ${PE_SZ} B  sha256=${PE_SHA}"
+            echo "pe_firmware=${PE_SZ} bytes" >> /tmp/pe-sz.txt
+            echo "pe_firmware_sha256=${PE_SHA}" >> /tmp/pe-sz.txt
+            OLD_SZ=""
+            if [ -f "$GITHUB_WORKSPACE/pe-baseline.txt" ]; then
+              OLD_SZ=$(grep -E '^pe_firmware=' "$GITHUB_WORKSPACE/pe-baseline.txt" | head -1 | sed -E 's/.*=([0-9]+).*/\1/' || true)
+            fi
+            if [ -n "$OLD_SZ" ] && [ "$OLD_SZ" != "$PE_SZ" ]; then
+              echo "::warning::PE 固件大小发生变化：旧 ${OLD_SZ} B → 新 ${PE_SZ} B（只提示，不阻断构建）"
+            fi
+          else
+            echo "::warning::没找到 pe-radio.bin，跳过 PE 基线比对"
+          fi
+
           # 4) 摘要 + 校验和
           {
             echo "build_tag=${{ github.run_id }}"
@@ -265,6 +287,7 @@ jobs:
             echo "packages_in_image=$N"
             echo "devices=$(cat /tmp/devices.txt)"
             cat /tmp/fwver.txt
+            cat /tmp/pe-sz.txt
           } > /tmp/inspect.txt
           cat /tmp/inspect.txt
 
@@ -301,7 +324,7 @@ jobs:
             /tmp/*.itb /tmp/*.manifest /tmp/SHA256SUMS.txt /tmp/inspect.txt
           echo "TAG=$TAG" >> "$GITHUB_ENV"
 
-      - name: 回写 last-built.txt（记录已编 sha）
+      - name: 回写 last-built.txt / pe-baseline.txt（记录已编 sha 与 PE 基线）
         if: success()
         run: |
           set -eux
@@ -311,10 +334,21 @@ jobs:
           built_at=$(date -u +%FT%TZ)
           tag=${{ env.TAG }}
           EOF
+          # PE 裸机固件基线：只记录，不因为变化让构建失败
+          if [ -s /tmp/pe-sz.txt ]; then
+            {
+              echo "# PE 裸机固件基线（只记录/只告警，绝不判失败）"
+              cat /tmp/pe-sz.txt
+              echo "updated=$(date -u +%FT%TZ)"
+              echo "upstream=${{ needs.check.outputs.upstream_sha }}"
+              echo "tag=${{ env.TAG }}"
+            } > pe-baseline.txt
+          fi
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add last-built.txt
+          [ -f pe-baseline.txt ] && git add pe-baseline.txt || true
           git commit -m "chore: record build for ${GITHUB_SHA::7}" || echo "无变化"
           # 构建期间 main 可能被别人推过（比如改 README），先 rebase 再推，避免 non-fast-forward
           git pull --rebase --autostash origin main || true
-          git push || echo "::warning::last-built.txt 回写失败（非致命）：下次定时构建会多编一次"
+          git push || echo "::warning::回写失败（非致命）：下次定时构建会多编一次"
