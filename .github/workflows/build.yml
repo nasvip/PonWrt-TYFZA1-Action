@@ -1,0 +1,273 @@
+# ============================================================
+# PonWrt-TYFZA1-Action —— 只编一个机型：tianyi_tyfza1_2p5g（FPGA 版）
+# 触发：手动 workflow_dispatch + 每 6 小时定时
+# 变更检测：上游 master HEAD sha + packages 仓 main HEAD sha 任一变化才编
+# ============================================================
+name: build-tyfza1
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "忽略变更检测，强制重编一次"
+        type: boolean
+        default: false
+  schedule:
+    # 每 6 小时（UTC 时间 17 分）。GitHub 定时任务用 UTC，北京时间 = UTC+8
+    - cron: '17 */6 * * *'
+
+# 只读代码 + 写 Release / 回写 last-built.txt
+permissions:
+  contents: write
+
+# 同一时间只跑一个构建，排队而不是取消
+concurrency:
+  group: build-tyfza1
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: https://github.com/crysister/rtl9617c-immortalwrt
+  PACKAGES_REPO: https://github.com/crysister/rtl9617c-packages
+  DEVICE: tianyi_tyfza1_2p5g
+  # 产物文件名里的 board 段由脚本自动探测，不写死
+
+jobs:
+  # ---------- 第一步：只做变更检测，几秒钟 ----------
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.detect.outputs.build }}
+      upstream_sha: ${{ steps.detect.outputs.upstream_sha }}
+      packages_sha: ${{ steps.detect.outputs.packages_sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: detect
+        name: 比对上游 HEAD 与上次构建记录
+        run: |
+          set -euo pipefail
+          UP=$(git ls-remote "$UPSTREAM_REPO" refs/heads/master | cut -f1)
+          PK=$(git ls-remote "$PACKAGES_REPO" refs/heads/main | cut -f1)
+          echo "上游 master   : $UP"
+          echo "packages main : $PK"
+
+          LAST_UP=""; LAST_PK=""
+          if [ -f last-built.txt ]; then
+            LAST_UP=$(grep -E '^upstream=' last-built.txt | cut -d= -f2 || true)
+            LAST_PK=$(grep -E '^packages=' last-built.txt | cut -d= -f2 || true)
+          fi
+          echo "上次 upstream : ${LAST_UP:-<无>}"
+          echo "上次 packages : ${LAST_PK:-<无>}"
+
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "手动强制构建"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          elif [ "$UP" != "$LAST_UP" ] || [ "$PK" != "$LAST_PK" ]; then
+            echo "上游有变化，需要构建"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "上游没变化，跳过构建"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          echo "upstream_sha=$UP" >> "$GITHUB_OUTPUT"
+          echo "packages_sha=$PK" >> "$GITHUB_OUTPUT"
+
+  # ---------- 第二步：真正编译 ----------
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    # 官方单 job 硬上限 6 小时（360 分钟）。留 25 分钟余量给收尾/上传
+    timeout-minutes: 335
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # runner 标称 14 GB SSD，OpenWrt 全量编译要 25-40 GB。
+      # 删掉镜像里用不到的预装大件，通常能腾出 25-30 GB。
+      - name: 腾磁盘空间
+        run: |
+          set -eux
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+                      "$AGENT_TOOLSDIRECTORY" /opt/az /usr/lib/jvm || true
+          sudo apt-get clean
+          docker image prune -af || true
+          df -h /
+
+      # 官方帖子里明确的两组依赖：
+      #   pon-omcid / openwrt-fttr → Rust aarch64-unknown-linux-musl
+      #   rtl9617c-wfo-firmware    → 宿主机 MIPS32 目标的 clang / ld.lld / llvm-objcopy
+      - name: 安装编译依赖
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential clang lld llvm gcc-multilib g++-multilib \
+            bison flex gawk gettext git libncurses-dev libssl-dev \
+            python3 python3-ply python3-pyelftools rsync unzip cpio \
+            zstd subversion swig texinfo time xsltproc zlib1g-dev \
+            device-tree-compiler libelf-dev ecj fastjar re2c uglifyjs \
+            upx-ucl bc kmod libelf-dev jq
+
+      - name: 安装 Rust musl target
+        run: |
+          set -eux
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-unknown-linux-musl
+          cargo --version
+
+      # 上游源码。--depth 1 够用（版本号取 git log -1）；要完整历史改成 false
+      - name: 拉上游源码
+        run: |
+          set -eux
+          git clone --depth 1 -b master "$UPSTREAM_REPO" src
+          cd src
+          echo "HEAD = $(git rev-parse HEAD)"
+          # 不硬失败：检测与克隆之间上游可能刚好又推了，记实际 sha 即可
+          if [ "$(git rev-parse HEAD)" != "${{ needs.check.outputs.upstream_sha }}" ]; then
+            echo "::warning::上游在检测后又有提交，本次按实际 HEAD 构建"
+          fi
+
+      # packages 源已在 feeds.conf.default 里（src-git rtl9617c ...;main，不钉 sha），
+      # 所以 feeds update 天然会拉到 packages 仓的最新 main。
+      - name: feeds 更新与安装
+        working-directory: src
+        run: |
+          set -eux
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          # 记下实际拉到的 packages 版本，写进构建记录
+          git -C feeds/rtl9617c rev-parse HEAD | tee /tmp/packages-actual-sha.txt
+
+      # 可选步骤：把 SoC 温度 / TRNG 熵源显示到 LuCI 首页。
+      # 打了 = 概览页能看到 CPU 温度；不打 = 概览页没有温度那一栏，其它功能不变。
+      - name: 应用 LuCI 补丁（SoC 温度/TRNG，可选）
+        working-directory: src
+        run: |
+          set -eux
+          if [ -x feeds/rtl9617c/apply-luci-patches.sh ]; then
+            ./feeds/rtl9617c/apply-luci-patches.sh
+          else
+            echo "没有 apply-luci-patches.sh，跳过"
+          fi
+
+      # 种子配置：只选一个机型，包清单对齐现役 223 包
+      - name: 种入 .config 并展开
+        working-directory: src
+        run: |
+          set -eux
+          cp "$GITHUB_WORKSPACE/configs/tianyi_tyfza1_2p5g.config" .config
+          make defconfig
+          # 守卫：必须恰好选中一个 DEVICE，且是我们的机型
+          DEVCOUNT=$(grep -cE '^CONFIG_TARGET_[a-z0-9_]+_DEVICE_[A-Za-z0-9_]+=y$' .config)
+          echo "选中的 DEVICE 数 = $DEVCOUNT"
+          test "$DEVCOUNT" = "1"
+          grep -qE "^CONFIG_TARGET_[a-z0-9_]+_generic_DEVICE_${DEVICE}=y$" .config
+          grep -qE '^CONFIG_PACKAGE_.*=y$' .config
+          echo "包符号数 = $(grep -cE '^CONFIG_PACKAGE_.*=y$' .config)"
+
+      - name: 预下载源码包
+        working-directory: src
+        run: make -j4 download
+
+      - name: 编译（-j4，16 GB 内存够用）
+        working-directory: src
+        run: |
+          set -o pipefail
+          make -j4 2>&1 | tee /tmp/build.log
+
+      - name: 收集产物并做验收检查
+        working-directory: src
+        run: |
+          set -eux
+          OUT=$(dirname "$(ls bin/targets/*/generic/*squashfs-sysupgrade.itb | head -1)")
+          echo "产物目录: $OUT"
+          ls -l "$OUT"
+          ITB=$(ls "$OUT"/*squashfs-sysupgrade.itb | head -1)
+          MAN=$(ls "$OUT"/*.manifest | head -1)
+
+          # 1) 机型：profiles.json 里必须只有我们的 board id
+          jq -r '.profiles[].supported_devices[]' "$OUT/profiles.json" | sort -u | tee /tmp/devices.txt
+          test "$(wc -l < /tmp/devices.txt)" = "1"
+          grep -qx 'tianyi,tyfza1-2p5g' /tmp/devices.txt
+
+          # 2) 无线 AP 固件版本：直接读 blob 头（offset 4 大端 u32 = maj.min.patch.build）
+          python3 - <<'PY' | tee /tmp/fwver.txt
+          import glob, struct
+          for p in sorted(glob.glob('package/firmware/rtw89-ap-firmware/files/*.bin')):
+              b = open(p, 'rb').read(64)
+              v = struct.unpack('>I', b[4:8])[0]
+              print('%s %d.%d.%d.%d' % (p.split('/')[-1], v >> 24 & 255, v >> 16 & 255, v >> 8 & 255, v & 255))
+          PY
+          grep -qE '0\.27\.(11[2-9]|[2-9][0-9][0-9])' /tmp/fwver.txt
+
+          # 3) 包清单不缩水（现役 223，允许 >= 220）
+          N=$(wc -l < "$MAN")
+          echo "manifest 包数 = $N"
+          test "$N" -ge 220
+          for k in rtl8852ce-ap-firmware rtl8192xbe-ap-firmware kmod-rtl9617c-wfo \
+                   rtl9617c-pon-control luci-app-rtl9617c-pon luci-app-rtl9617c-pe; do
+            grep -q -- "- $k " "$MAN" || grep -q "^$k " "$MAN" || { echo "缺包: $k"; exit 1; }
+          done
+
+          # 4) 摘要 + 校验和
+          {
+            echo "build_tag=${{ github.run_id }}"
+            echo "upstream=${{ needs.check.outputs.upstream_sha }}"
+            echo "packages=${{ needs.check.outputs.packages_sha }}"
+            echo "kernel=$(grep -m1 '^CONFIG_LINUX_' .config || true)"
+            echo "packages_in_image=$N"
+            echo "devices=$(cat /tmp/devices.txt)"
+            cat /tmp/fwver.txt
+          } > /tmp/inspect.txt
+          cat /tmp/inspect.txt
+
+          sha256sum "$ITB" "$MAN" > /tmp/SHA256SUMS.txt
+          cp "$ITB" "$MAN" /tmp/
+          cp /tmp/inspect.txt /tmp/SHA256SUMS.txt /tmp/build.log /tmp/
+
+      - name: 上传构建产物（30 天）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tyfza1-${{ needs.check.outputs.upstream_sha }}
+          path: |
+            /tmp/*.itb
+            /tmp/*.manifest
+            /tmp/inspect.txt
+            /tmp/SHA256SUMS.txt
+            /tmp/build.log
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: 发布 Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eux
+          TAG="build-$(date -u +%Y%m%d-%H%M)-${GITHUB_SHA::7}"
+          gh release create "$TAG" \
+            --title "TYFZA1 2.5G build $(date -u +%F' '%H:%M) UTC" \
+            --notes-file /tmp/inspect.txt \
+            /tmp/*.itb /tmp/*.manifest /tmp/SHA256SUMS.txt /tmp/inspect.txt
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: 回写 last-built.txt（记录已编 sha）
+        if: success()
+        run: |
+          set -eux
+          cat > last-built.txt <<EOF
+          upstream=${{ needs.check.outputs.upstream_sha }}
+          packages=${{ needs.check.outputs.packages_sha }}
+          built_at=$(date -u +%FT%TZ)
+          tag=${{ env.TAG }}
+          EOF
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add last-built.txt
+          git commit -m "chore: record build for ${GITHUB_SHA::7}" || echo "无变化"
+          git push
