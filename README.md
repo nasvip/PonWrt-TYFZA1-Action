@@ -33,6 +33,7 @@
 - **干什么**：给「天邑 TYFZA1 2.5G（FPGA 版）」这一台机器，自动编 ImmortalWrt 固件。
 - **怎么干**：GitHub Actions 每 6 小时检查一次上游有没有新提交；有变化就现场 clone 上游 → `feeds update/install` → 套 `.config` → `make -j4` → 验收 → 发 Release。
 - **不 fork**：本仓**不放源码**，只放「怎么编」的说明书（workflow + `.config` + 这份 README）。上游更新，我们下一次构建自动跟上。
+- **不含第三方主题**：镜像里只有上游自带的 LuCI 主题，想要别的主题刷完自己装。
 - **只编一个机型**：`tianyi_tyfza1_2p5g`（FPGA 版）。不编 `_asic`、不编 `4ge`、不编其他品牌机型。
 
 | 项 | 值 |
@@ -82,7 +83,7 @@
 |---|---|
 | [恩山论坛上游总帖](https://www.right.com.cn/forum/thread-8500456-1-1.html) | 作者发布帖：机型说明、刷机步骤、已知问题、更新记录都在这里。**遇到问题先看帖** |
 | QQ 群 `1135293003` | 帖子里公布的 RTL9617C 玩家交流群 |
-| [huladabang/luci-theme-maofan](https://github.com/huladabang/luci-theme-maofan) | MaoFan 主题（MaoFan 主题 + `luci-app-maofan` 等包）。**注意：本仓当前固件不带这个主题**，刷完要自己装，见 [8.4](#84-主题会消失) |
+| [huladabang/luci-theme-maofan](https://github.com/huladabang/luci-theme-maofan) | 第三方 LuCI 主题（可自行安装）。**本固件不含任何第三方主题**，需要的话刷完自己装 |
 
 ### 2.6 许可说明
 
@@ -206,7 +207,7 @@ schedule:
 | 磁盘 | 标称 14 GB，编译前会 `rm -rf` 掉 dotnet / android SDK / ghc / CodeQL / boost 等预装大件，腾出约 25–30 GB |
 | 单 job 硬上限 | 6 小时（360 分钟），workflow 设 `timeout-minutes: 335`，留 25 分钟收尾 |
 | 并发 | `make -j4`（对应 4 vCPU / 16 GB） |
-| 预期耗时 | **首次实测中，跑完回填本节**（上游全量首编通常远慢于增量；后续构建有缓存但仍不缓存 `dl/`，属正常） |
+| 预期耗时 | **实测 1 小时 33 分**（2026-12-10 首次完整构建 16:15→17:48 CST；无缓存、`-j4`）。后续构建还有压缩空间（`dl/` 缓存、ccache） |
 
 ### 6.1 为什么额外装这些依赖
 
@@ -326,11 +327,11 @@ sysupgrade -n /tmp/immortalwrt-*.itb
 
 > 跨系统不清配置，基本必崩（两边的 UCI 默认值、包清单、`/etc/init.d` 差异太大）。
 
-### 8.4 主题会消失
+### 8.4 第三方主题会消失
 
-`sysupgrade` **只保留 `/etc/config`**，`/www`、`/usr/share/luci` 里手工放的东西全部回滚到镜像自带内容。所以：
+`sysupgrade` **只保留 `/etc/config`**，`/www`、`/usr/share/luci` 里手工装的东西全部回滚到镜像自带内容。
 
-- 用第三方主题（如 [MaoFan](https://github.com/huladabang/luci-theme-maofan)）的话，**刷完必须重跑一次它的 `install.sh`**，否则 LuCI 白屏/回退默认主题。
+- **本固件不含第三方主题**。装过主题的话，刷完要自己重装一遍，否则 LuCI 白屏或回退默认主题。
 - 主题装完清一次缓存：`rm -rf /tmp/luci-*; /etc/init.d/uhttpd restart`。
 
 ### 8.5 刷坏了怎么救
@@ -362,7 +363,7 @@ sysupgrade -n /tmp/immortalwrt-*.itb
   - **crysister** —— 系统源码与机型软件包（本仓的构建基础）
   - **lyq1996** —— OpenWrt 路线、U-Boot / 迁移工具 / 工厂固件
   - **LazuliKao**、**LeoooChen** —— 相关驱动与工具的上游工作
-  - **huladabang** —— MaoFan 主题
+  - **huladabang** —— 第三方 LuCI 主题
   - 恩山论坛与 QQ 群里的各位玩家 —— 踩坑记录与验证
 
 ---
@@ -373,6 +374,7 @@ sysupgrade -n /tmp/immortalwrt-*.itb
 |---|---|---|
 | ✅ | 单机型自动编译基线 | 检测 → 编译 → 四项验收 → 发 Release 全链路 |
 | ✅ | 变更检测（上游 master + packages main 双 sha） | 记录在 `last-built.txt`，无变化不编 |
-| 🚧 | **内置 MaoFan 主题** | 计划以 `feed` 方式引入 `huladabang/luci-theme-maofan`（**钉 commit sha**，不跟 main 飘），编进镜像并首启默认主题，免去刷完再跑 `install.sh`。做成 workflow 开关，**基线构建验证通过后启用** |
-| ⏳ | 耗时/体积基线回填 | 首次成功构建后，把实测耗时、itb 体积写进第 6 节 |
+| ✅ | PE 固件工具链钉 clang-18 | clang 19+ 编出来会把 PE 代码撑过 mailbox，链接期断言失败；构建期显式断言 18 版存在 |
+| ✅ | 失败包日志留档 | `make BUILD_LOG=1` + `if: failure()` 转储 `logs/`，并进 artifact |
+| ✅ | 耗时/体积基线 | 首次完整构建 **1 小时 33 分**；itb **24.25 MiB（25,428,246 字节）** |
 | ⏳ | 构建缓存（`dl/` + ccache） | 缩短重复构建时间，需实测收益再决定 |
