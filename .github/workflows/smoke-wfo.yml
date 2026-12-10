@@ -1,0 +1,92 @@
+# ============================================================
+# smoke-wfo —— 只验一件事：WFO 的 MIPS32 PE 固件用 clang 18 能不能编出来
+#
+# 背景（2026-12-10 定位）：上游 {{...}}-wfo 的 PE 固件代码区离硬件 mailbox 只有 624 字节余量，
+#   clang 19/20/21 编出来会超界，链接期直接断言 `ld.lld: error: PE code overlaps mailbox`。
+#   构建机默认 clang 是 21，所以必须显式用 clang-18 / ld.lld-18 / llvm-objcopy-18。
+#
+# 用途：同类问题 2 分钟出真相，不用等 1.5 小时全量构建。
+# 只手动触发，不参与定时。
+# ============================================================
+name: smoke-wfo
+
+on:
+  workflow_dispatch:
+    inputs:
+      reproduce_with_default_clang:
+        description: "顺带用默认 clang（19+）复现失败，坐实根因"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  WFO_REPO: https://github.com/crysister/rtl9617c-wfo.git
+  # 与上游 feeds 当前钉的 submodule 一致，换版本时同步改这里
+  WFO_SHA: c76e2058117b474336b438612ff69e2a59af19ac
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 安装 clang/lld/objcopy 18
+        run: |
+          set -eux
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-18 lld-18 llvm-18
+
+      - name: 工具链版本基线
+        run: |
+          set -eux
+          echo "默认 clang : $(clang --version | head -1)"
+          echo "clang-18   : $(clang-18 --version | head -1)"
+          echo "ld.lld-18  : $(ld.lld-18 --version)"
+          echo "objcopy-18 : $(llvm-objcopy-18 --version | head -1)"
+
+      - name: 取上游 WFO 源码（钉 sha）
+        run: |
+          set -eux
+          git clone --quiet "$WFO_REPO" wfo
+          cd wfo
+          git checkout -q "$WFO_SHA"
+          echo "HEAD = $(git rev-parse HEAD)"
+          ls firmware
+
+      - name: 用 clang-18 编 PE 固件（期望成功）
+        working-directory: wfo/firmware
+        run: |
+          set -eux
+          make clean
+          make CLANG=clang-18 LLD=ld.lld-18 LLVM_OBJCOPY=llvm-objcopy-18
+          ls -l pe-radio.bin
+          sz=$(stat -c%s pe-radio.bin)
+          echo "pe-radio.bin = $sz 字节（上限 32768）"
+          test "$sz" -gt 0
+          test "$sz" -le 32768
+          test $(( sz % 4 )) -eq 0
+          echo "PE_RADIO_SIZE=$sz" >> "$GITHUB_ENV"
+
+      - name: 用默认 clang（19+）复现失败（不判失败）
+        if: ${{ inputs.reproduce_with_default_clang }}
+        working-directory: wfo/firmware
+        run: |
+          set +e
+          make clean
+          make CLANG="$(command -v clang)" LLD="$(command -v ld.lld)" LLVM_OBJCOPY="$(command -v llvm-objcopy)" > /tmp/clang-default.log 2>&1
+          rc=$?
+          tail -n 40 /tmp/clang-default.log
+          if [ "$rc" -ne 0 ]; then
+            echo "::notice::默认 clang 编不过（rc=$rc）→ 与根因一致：必须钉 clang-18"
+          else
+            echo "::warning::默认 clang 居然编过了 → 根因描述需要复核"
+          fi
+          exit 0
+
+      - name: 小结
+        run: |
+          echo "=== smoke-wfo 结果 ==="
+          echo "clang-18      : $(clang-18 --version | head -1)"
+          echo "pe-radio.bin  : ${PE_RADIO_SIZE} 字节（预期 ~32484）"
+          echo "上限          : 32768 字节（IMEM 窗口，留 624 字节给 mailbox）"
