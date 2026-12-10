@@ -190,11 +190,26 @@ jobs:
         working-directory: src
         run: make -j4 download
 
-      - name: 编译（-j4，16 GB 内存够用）
+      - name: 编译（-j4，BUILD_LOG=1 留每包日志）
         working-directory: src
         run: |
           set -o pipefail
-          make -j4 2>&1 | tee /tmp/build.log
+          # BUILD_LOG=1：每个包的编译输出落到 logs/，失败时能直接看到真正的报错
+          make -j4 BUILD_LOG=1 2>&1 | tee /tmp/build.log
+
+      - name: 失败诊断（转储失败包日志）
+        if: failure()
+        working-directory: src
+        run: |
+          set -x
+          ls -la logs 2>/dev/null | head -30
+          # 失败的包通常在 logs/ 里有一份完整日志，按最近修改排序取最新的几份
+          find logs -type f -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -10 | cut -d' ' -f2 | while read -r f; do
+            echo "===== $f"
+            tail -n 150 "$f"
+          done
+          mkdir -p /tmp/logs && cp -r logs/. /tmp/logs/ 2>/dev/null || true
+          tail -n 200 /tmp/build.log
 
       - name: 收集产物并做验收检查
         working-directory: src
@@ -257,6 +272,7 @@ jobs:
             /tmp/inspect.txt
             /tmp/SHA256SUMS.txt
             /tmp/build.log
+            /tmp/logs/**
           retention-days: 30
           if-no-files-found: warn
 
