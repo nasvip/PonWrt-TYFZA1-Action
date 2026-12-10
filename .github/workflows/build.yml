@@ -105,12 +105,23 @@ jobs:
           set -eux
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            build-essential clang lld llvm gcc-multilib g++-multilib \
+            build-essential clang lld llvm clang-18 lld-18 llvm-18 gcc-multilib g++-multilib \
             bison flex gawk gettext git libncurses-dev libssl-dev \
             python3 python3-ply python3-pyelftools rsync unzip cpio \
             zstd subversion swig texinfo time xsltproc zlib1g-dev \
             device-tree-compiler libelf-dev ecj fastjar re2c uglifyjs \
             upx-ucl bc kmod libelf-dev jq
+
+      # runner 自带的 clang 是 21 版，编 PE 固件会撑过 624 字节余量、链接期报
+      # "PE code overlaps mailbox"。上游包会优先挑 clang-18，这里直接断言 18 版在不在，
+      # 缺了立刻失败，不要等 1.5 小时后才炸在链接期。
+      - name: 断言 PE 固件工具链是 18 版
+        run: |
+          set -eux
+          for t in clang-18 ld.lld-18 llvm-objcopy-18; do command -v "$t"; done
+          clang-18 --version | head -1
+          ld.lld-18 --version
+          llvm-objcopy-18 --version | head -1
 
       - name: 安装 Rust musl target
         run: |
