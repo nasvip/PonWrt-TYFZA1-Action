@@ -270,4 +270,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add last-built.txt
           git commit -m "chore: record build for ${GITHUB_SHA::7}" || echo "无变化"
-          git push
+          # 构建期间 main 可能被别人推过（比如改 README），先 rebase 再推，避免 non-fast-forward
+          git pull --rebase --autostash origin main || true
+          git push || echo "::warning::last-built.txt 回写失败（非致命）：下次定时构建会多编一次"
