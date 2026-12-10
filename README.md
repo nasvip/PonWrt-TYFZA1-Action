@@ -203,7 +203,7 @@ schedule:
 
 | 项 | 值 |
 |---|---|
-| Runner | `ubuntu-latest`（GitHub 托管，4 vCPU / 16 GB RAM） |
+| Runner | **`ubuntu-24.04`（钉死）**，自带 clang 18.1.3；4 vCPU / 16 GB RAM |
 | 磁盘 | 标称 14 GB，编译前会 `rm -rf` 掉 dotnet / android SDK / ghc / CodeQL / boost 等预装大件，腾出约 25–30 GB |
 | 单 job 硬上限 | 6 小时（360 分钟），workflow 设 `timeout-minutes: 335`，留 25 分钟收尾 |
 | 并发 | `make -j4`（对应 4 vCPU / 16 GB） |
