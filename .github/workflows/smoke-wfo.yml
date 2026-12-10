@@ -28,7 +28,7 @@ env:
 
 jobs:
   firmware:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - name: 安装 clang/lld/objcopy 18
@@ -66,7 +66,10 @@ jobs:
           test "$sz" -gt 0
           test "$sz" -le 32768
           test $(( sz % 4 )) -eq 0
+          sha=$(sha256sum pe-radio.bin | awk '{print $1}')
+          echo "pe-radio.bin sha256 = $sha"
           echo "PE_RADIO_SIZE=$sz" >> "$GITHUB_ENV"
+          echo "PE_RADIO_SHA=$sha" >> "$GITHUB_ENV"
 
       - name: 用默认 clang（19+）复现失败（不判失败）
         if: ${{ inputs.reproduce_with_default_clang }}
@@ -88,5 +91,6 @@ jobs:
         run: |
           echo "=== smoke-wfo 结果 ==="
           echo "clang-18      : $(clang-18 --version | head -1)"
-          echo "pe-radio.bin  : ${PE_RADIO_SIZE} 字节（预期 ~32484）"
+          echo "pe-radio.bin  : ${PE_RADIO_SIZE} 字节（预期 ~32484，作者那份）"
+          echo "pe-radio.bin  : sha256 ${PE_RADIO_SHA}"
           echo "上限          : 32768 字节（IMEM 窗口，留 624 字节给 mailbox）"
