@@ -270,7 +270,8 @@ jobs:
 
           sha256sum "$ITB" "$MAN" > /tmp/SHA256SUMS.txt
           cp "$ITB" "$MAN" /tmp/
-          cp /tmp/inspect.txt /tmp/SHA256SUMS.txt /tmp/build.log /tmp/
+          # 注：inspect.txt / SHA256SUMS.txt / build.log 本来就在 /tmp，
+          # 早先这里多写了一行 cp 到 /tmp，触发 "are the same file" 让验收整步返回 1。
 
       - name: 上传构建产物（30 天）
         if: always()
