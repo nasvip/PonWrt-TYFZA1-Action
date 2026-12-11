@@ -98,16 +98,21 @@
 .
 ├── .github/
 │   └── workflows/
-│       └── build.yml                     # 唯一的 workflow：检测 → 编译 → 验收 → 发 Release
+│       ├── build.yml                     # 全量构建：检测 → 编译 → 验收 → 发 Release
+│       └── smoke-wfo.yml                 # 单包验证：只编 PE 固件，约 1 分钟
 ├── configs/
 │   └── tianyi_tyfza1_2p5g.config         # .config 种子（只选这一个机型，包清单对齐现役）
+├── scripts/
+│   └── gen-notes.py                      # 把上游提交翻成中文 Release 说明（纯 stdlib）
 └── README.md                             # 你正在看的这份
 ```
 
 | 文件 | 作用 | 改它会发生什么 |
 |---|---|---|
-| `.github/workflows/build.yml` | 定义整个构建流程（触发条件、依赖安装、编译、四项验收、发布） | 下一次构建立即生效 |
+| `.github/workflows/build.yml` | 定义整个构建流程（触发条件、依赖安装、编译、验收、发布） | 下一次构建立即生效 |
+| `.github/workflows/smoke-wfo.yml` | 只编 PE 固件，2 分钟验证编译器版本对不对（不跑全量） | 下次手动触发时生效 |
 | `configs/tianyi_tyfza1_2p5g.config` | 内核/包选择。构建时 `cp` 成 `.config` 再 `make defconfig` 展开 | 包增减、驱动开关都改这里 |
+| `scripts/gen-notes.py` | 读上游 compare JSON + 构建实测数据，生成中文 Release 说明 | 下次发 Release 时生效 |
 | `README.md` | 文档 | 无副作用 |
 
 **刻意不放在仓里的东西**：源码、`bin/` 产物、`dl/` 缓存、任何设备唯一信息（MAC/PON SN/FPGA 密钥/宽带账号/原厂备份）。
@@ -179,8 +184,9 @@ schedule:
 
 ### 5.1 GitHub Release（长期保存）
 
-- **Tag 格式**：`build-YYYYMMDD-HHMM-<commit7>`（UTC 时间）
-- **标题**：`TYFZA1 2.5G build YYYY-MM-DD HH:MM UTC`
+- **Tag 格式**：`build-YYYYMMDD-HHMM-<上游 sha 前8位>`（**北京时间**）。例：`build-20261211-0153-d745e5a6`
+- **标题**：`TYFZA1 2.5G 固件 · YYYY/MM/DD HH:MM · 版本 r0-<上游 sha 前8位>`
+- **说明正文**：由 `scripts/gen-notes.py` 用「上一版 sha … 本版 sha」的 GitHub compare 结果自动生成中文说明（分：一句话总结 / 分类改动 / 要不要刷 / 这个包是什么 / 刷机前提醒）
 - **附件**：
 
 | 文件 | 说明 |
