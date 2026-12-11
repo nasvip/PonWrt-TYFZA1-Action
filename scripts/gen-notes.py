@@ -175,7 +175,7 @@ def first_line(msg):
 
 
 # ---------------------------------------------------------------- 主流程
-def build(compare_path, inspect_path, itb_path, tag, title, prev_sha):
+def build(compare_path, inspect_path, itb_path, tag, title, prev_sha, cur_sha=""):
     info = parse_inspect(inspect_path)
     size, sha = itb_facts(itb_path)
 
@@ -189,6 +189,10 @@ def build(compare_path, inspect_path, itb_path, tag, title, prev_sha):
         if msg:
             commits.append(msg)
 
+    prev = (prev_sha or "").strip()
+    cur = (cur_sha or "").strip()
+    same = bool(prev and cur and (prev.startswith(cur[:8]) or cur.startswith(prev[:8])))
+
     buckets = {c: [] for c, _, _ in CATS}
     for msg in commits:
         cat, text = classify(msg)
@@ -201,14 +205,21 @@ def build(compare_path, inspect_path, itb_path, tag, title, prev_sha):
     if commits:
         cats_hit = [CAT_NAME[c] for c, _, _ in CATS if buckets[c]]
         out.append("这一版一共 **%d 处改动**，方向是：%s。" % (len(commits), "、".join(cats_hit)))
-    else:
+    elif same:
+        out.append("这一版与上一版编译的是**同一条上游代码**（本次为重建），没有新的上游改动。")
+    elif not prev:
         out.append("这是这一版固件的首次记录，没有可对比的上一个版本。")
+    else:
+        out.append("上游代码有变化，但这次没取到改动清单，只列构建信息。")
     out.append("")
 
     # 2) 这次改了什么
     out += ["## 这次改了什么", ""]
     if not commits:
-        out += ["没有可以列出的上游改动。", ""]
+        if same:
+            out += ["没有新的上游改动（与上一版同源）。", ""]
+        else:
+            out += ["没有可以列出的上游改动。", ""]
     else:
         for cat, icon, name in CATS:
             items = buckets[cat]
@@ -238,8 +249,10 @@ def build(compare_path, inspect_path, itb_path, tag, title, prev_sha):
             pe_txt, (info.get("pe_firmware_sha256") or "")[:16] + "…"))
     if tag:
         out.append("| 版本标签 | `%s` |" % tag)
-    if prev_sha:
-        out.append("| 对比基准 | 上一版上游 `%s` |" % prev_sha[:8])
+    if same:
+        out.append("| 对比基准 | 与上一版相同（同一条上游代码，本次为重建） |")
+    elif prev:
+        out.append("| 对比基准 | 上一版上游 `%s` |" % prev[:8])
     out.append("")
 
     # 4) 刷机前提醒（只写事实与操作）
@@ -262,9 +275,10 @@ def main():
     ap.add_argument("--tag", default="")
     ap.add_argument("--release-title", default="")
     ap.add_argument("--prev-sha", default="")
+    ap.add_argument("--cur-sha", default="")
     ap.add_argument("--out", default="notes.md")
     a = ap.parse_args()
-    md = build(a.compare, a.inspect, a.itb, a.tag, a.release_title, a.prev_sha)
+    md = build(a.compare, a.inspect, a.itb, a.tag, a.release_title, a.prev_sha, a.cur_sha)
     open(a.out, "w", encoding="utf-8").write(md + "\n")
     sys.stdout.write(md + "\n")
     sys.stderr.write("\n[gen-notes] 已写入 %s（%d 字节）\n" % (a.out, len(md.encode())))
