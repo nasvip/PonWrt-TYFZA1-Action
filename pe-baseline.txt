@@ -1,6 +1,6 @@
 # PE 裸机固件基线（只记录/只告警，绝不判失败）
 pe_firmware=31572 bytes
 pe_firmware_sha256=059fa9a9a6e7c3dcf2c5ea3afbdbffba6de6a1e8daf0bb7b428f98a9e836e8de
-updated=2026-12-11T06:04:05Z
-upstream=d745e5a6e466764bc1c7af2fc49a3db9030fab35
-tag=build-20261211-1404-d745e5a6
+updated=2026-12-11T16:45:30Z
+upstream=9bde4eed6f7b80ae22a64d5cbf2d3d7f7bddf137
+tag=build-20261212-0045-9bde4eed
