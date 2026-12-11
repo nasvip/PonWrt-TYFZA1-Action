@@ -26,6 +26,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # 统一用北京时间：tag、Release 标题、说明里的时间都是 CST（UTC+8）
+  TZ: Asia/Shanghai
   UPSTREAM_REPO: https://github.com/crysister/rtl9617c-immortalwrt
   PACKAGES_REPO: https://github.com/crysister/rtl9617c-packages
   DEVICE: tianyi_tyfza1_2p5g
@@ -311,18 +313,46 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-      - name: 发布 Release
+      - name: 发布 Release（中文说明）
         if: success()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -eux
-          TAG="build-$(date -u +%Y%m%d-%H%M)-${GITHUB_SHA::7}"
-          gh release create "$TAG" \
-            --title "TYFZA1 2.5G build $(date -u +%F' '%H:%M) UTC" \
-            --notes-file /tmp/inspect.txt \
-            /tmp/*.itb /tmp/*.manifest /tmp/SHA256SUMS.txt /tmp/inspect.txt
+          # TZ=Asia/Shanghai（workflow 级 env），所以 date 出来的就是北京时间
+          UP="${{ needs.check.outputs.upstream_sha }}"
+          SHA8="${UP:0:8}"
+          TAG="build-$(date +%Y%m%d-%H%M)-${SHA8}"
+          TITLE="TYFZA1 2.5G 固件 · $(date '+%Y/%m/%d %H:%M') · 版本 r0-${SHA8}"
+
+          # 上一版上游 sha → 用来生成「这次改了什么」；首次构建时 last-built.txt 不存在
+          PREV=""
+          if [ -f last-built.txt ]; then
+            PREV=$(grep -E '^upstream=' last-built.txt | cut -d= -f2 || true)
+          fi
+          : > /tmp/compare.json
+          if [ -n "$PREV" ] && [ "$PREV" != "$UP" ]; then
+            gh api "repos/${{ github.repository }}/compare/${PREV}...${UP}" > /tmp/compare.json \
+              || : > /tmp/compare.json
+          fi
+
+          ITB=$(ls /tmp/*.itb | head -1)
+          python3 "$GITHUB_WORKSPACE/scripts/gen-notes.py" \
+            --compare /tmp/compare.json \
+            --inspect /tmp/inspect.txt \
+            --itb "$ITB" \
+            --tag "$TAG" \
+            --release-title "$TITLE" \
+            --prev-sha "$PREV" \
+            --out notes.md
+
           echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "TITLE=$TITLE" >> "$GITHUB_ENV"
+          # 产物文件名保持上游编译系统原样，不改名（改名会影响刷机识别）
+          gh release create "$TAG" \
+            --title "$TITLE" \
+            --notes-file notes.md \
+            "$ITB" /tmp/*.manifest /tmp/SHA256SUMS.txt /tmp/inspect.txt
 
       - name: 回写 last-built.txt / pe-baseline.txt（记录已编 sha 与 PE 基线）
         if: success()
