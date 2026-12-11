@@ -344,6 +344,7 @@ jobs:
             --tag "$TAG" \
             --release-title "$TITLE" \
             --prev-sha "$PREV" \
+            --cur-sha "$UP" \
             --out notes.md
 
           echo "TAG=$TAG" >> "$GITHUB_ENV"
