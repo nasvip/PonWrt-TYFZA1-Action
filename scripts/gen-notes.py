@@ -20,6 +20,8 @@
     --tag          版本标签
     --release-title Release 标题（同一句作为正文 H1）
     --prev-sha     上一版上游 sha（只用于「对比基准」一行）
+    --cur-sha      本版上游 sha
+    --compare-error 取 compare 失败时 gh 的报错原文（只用来判一个中文原因，绝不写进正文）
 """
 import argparse
 import hashlib
@@ -174,8 +176,27 @@ def first_line(msg):
     return msg.strip().splitlines()[0].strip() if msg.strip() else ""
 
 
+def cmp_err_cn(err):
+    """把 gh 的英文报错归成一句中文原因；正文不出现英文原文。"""
+    e = (err or "").strip()
+    if not e:
+        return ""
+    low = e.lower()
+    if "rate limit" in low or "secondary rate" in low:
+        return "GitHub 接口本次被限流"
+    if "404" in e or "not found" in low or "no common ancestor" in low:
+        return "这两个版本在 GitHub 上没法直接对比，可能上游历史被改写"
+    if "401" in e or "bad credentials" in low:
+        return "GitHub 令牌无效"
+    if "403" in e:
+        return "GitHub 接口拒绝访问"
+    if "timeout" in low or "timed out" in low:
+        return "连 GitHub 接口超时"
+    return "查 GitHub 接口时出错"
+
+
 # ---------------------------------------------------------------- 主流程
-def build(compare_path, inspect_path, itb_path, tag, title, prev_sha, cur_sha=""):
+def build(compare_path, inspect_path, itb_path, tag, title, prev_sha, cur_sha="", compare_error=""):
     info = parse_inspect(inspect_path)
     size, sha = itb_facts(itb_path)
 
@@ -192,6 +213,7 @@ def build(compare_path, inspect_path, itb_path, tag, title, prev_sha, cur_sha=""
     prev = (prev_sha or "").strip()
     cur = (cur_sha or "").strip()
     same = bool(prev and cur and (prev.startswith(cur[:8]) or cur.startswith(prev[:8])))
+    err_cn = cmp_err_cn(compare_error)
 
     buckets = {c: [] for c, _, _ in CATS}
     for msg in commits:
@@ -210,7 +232,10 @@ def build(compare_path, inspect_path, itb_path, tag, title, prev_sha, cur_sha=""
     elif not prev:
         out.append("这是这一版固件的首次记录，没有可对比的上一个版本。")
     else:
-        out.append("上游代码有变化，但这次没取到改动清单，只列构建信息。")
+        if err_cn:
+            out.append("上游代码有变化，但这次没取到改动清单（%s），只列构建信息。" % err_cn)
+        else:
+            out.append("上游代码有变化，但这次没取到改动清单，只列构建信息。")
     out.append("")
 
     # 2) 这次改了什么
@@ -218,6 +243,8 @@ def build(compare_path, inspect_path, itb_path, tag, title, prev_sha, cur_sha=""
     if not commits:
         if same:
             out += ["没有新的上游改动（与上一版同源）。", ""]
+        elif err_cn:
+            out += ["没有可以列出的上游改动（%s）。" % err_cn, ""]
         else:
             out += ["没有可以列出的上游改动。", ""]
     else:
@@ -227,8 +254,20 @@ def build(compare_path, inspect_path, itb_path, tag, title, prev_sha, cur_sha=""
                 continue
             out.append("### %s %s（%d 项）" % (icon, name, len(items)))
             out.append("")
+            # 同一条中文说明可能对应好几个提交，合并成一行并标数量
+            seen = {}
+            order = []
             for t in items:
-                out.append("- %s" % t)
+                if t in seen:
+                    seen[t] += 1
+                else:
+                    seen[t] = 1
+                    order.append(t)
+            for t in order:
+                if seen[t] > 1:
+                    out.append("- %s（同类 %d 处）" % (t, seen[t]))
+                else:
+                    out.append("- %s" % t)
             out.append("")
 
     # 3) 这个包是什么
@@ -276,9 +315,11 @@ def main():
     ap.add_argument("--release-title", default="")
     ap.add_argument("--prev-sha", default="")
     ap.add_argument("--cur-sha", default="")
+    ap.add_argument("--compare-error", default="")
     ap.add_argument("--out", default="notes.md")
     a = ap.parse_args()
-    md = build(a.compare, a.inspect, a.itb, a.tag, a.release_title, a.prev_sha, a.cur_sha)
+    md = build(a.compare, a.inspect, a.itb, a.tag, a.release_title, a.prev_sha, a.cur_sha,
+               a.compare_error)
     open(a.out, "w", encoding="utf-8").write(md + "\n")
     sys.stdout.write(md + "\n")
     sys.stderr.write("\n[gen-notes] 已写入 %s（%d 字节）\n" % (a.out, len(md.encode())))
