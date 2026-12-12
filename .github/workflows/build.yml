@@ -331,9 +331,15 @@ jobs:
             PREV=$(grep -E '^upstream=' last-built.txt | cut -d= -f2 || true)
           fi
           : > /tmp/compare.json
+          CMP_ERR=""
           if [ -n "$PREV" ] && [ "$PREV" != "$UP" ]; then
-            gh api "repos/${{ github.repository }}/compare/${PREV}...${UP}" > /tmp/compare.json \
-              || : > /tmp/compare.json
+            UP_SLUG="${UPSTREAM_REPO#https://github.com/}"
+            UP_SLUG="${UP_SLUG%.git}"
+            if ! gh api "repos/${UP_SLUG}/compare/${PREV}...${UP}" > /tmp/compare.json 2>/tmp/compare.err; then
+              CMP_ERR=$(tr '\n' ' ' < /tmp/compare.err | cut -c1-200)
+              : > /tmp/compare.json
+              echo "::warning::上游改动清单获取失败：${CMP_ERR}"
+            fi
           fi
 
           ITB=$(ls /tmp/*.itb | head -1)
@@ -345,6 +351,7 @@ jobs:
             --release-title "$TITLE" \
             --prev-sha "$PREV" \
             --cur-sha "$UP" \
+            --compare-error "$CMP_ERR" \
             --out notes.md
 
           echo "TAG=$TAG" >> "$GITHUB_ENV"
